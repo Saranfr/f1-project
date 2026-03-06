@@ -1,0 +1,103 @@
+!pip install fastf1 xgboost scikit-learn
+
+import fastf1
+import pandas as pd
+import numpy as np
+import os
+
+from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import LabelEncoder
+from sklearn.metrics import classification_report
+from xgboost import XGBClassifier
+
+# Enable cache
+os.makedirs("cache", exist_ok=True)
+fastf1.Cache.enable_cache("cache")
+
+#LOAD MULTIPLE RACEs
+
+races = [1, 2, 3, 4, 5]
+all_laps = []
+
+for rnd in races:
+    print(f"Loading Race {rnd}...")
+    session = fastf1.get_session(2023, rnd, 'R')
+    session.load()
+
+    laps = session.laps
+
+    df_temp = laps[['Driver','LapNumber','Stint','Compound','Position','LapTime']]
+    df_temp = df_temp.dropna()
+
+    df_temp["RaceRound"] = rnd  # track race origin
+
+    all_laps.append(df_temp)
+
+# Combine all races
+df = pd.concat(all_laps, ignore_index=True)
+
+#CREATE PIT TARGET
+
+df = df.sort_values(by=["RaceRound", "Driver", "LapNumber"])
+
+df["NextStint"] = df.groupby(["RaceRound","Driver"])["Stint"].shift(-1)
+df["PitNextLap"] = (df["Stint"] != df["NextStint"]).astype(int)
+
+df = df.dropna()
+
+#FEATURE ENGINEERING
+
+
+df["LapTimeSeconds"] = df["LapTime"].dt.total_seconds()
+
+df["TyreLife"] = df.groupby(["RaceRound","Driver","Stint"]).cumcount() + 1
+
+# Encode compound
+le = LabelEncoder()
+df["CompoundEncoded"] = le.fit_transform(df["Compound"])
+
+#SELECT FEATURES
+
+features = [
+    "LapNumber",
+    "TyreLife",
+    "LapTimeSeconds",
+    "Position",
+    "CompoundEncoded",
+    "RaceRound"
+]
+
+X = df[features]
+y = df["PitNextLap"]
+
+#TRAIN TEST SPLIT
+
+# Train on first 4 races
+train_df = df[df["RaceRound"] < 5]
+
+# Test on race 5
+test_df = df[df["RaceRound"] == 5]
+
+X_train = train_df[features]
+y_train = train_df["PitNextLap"]
+
+X_test = test_df[features]
+y_test = test_df["PitNextLap"]
+#TRAIN XGBOOST
+
+scale_weight = len(y_train[y_train==0]) / len(y_train[y_train==1])
+
+model = XGBClassifier(
+    scale_pos_weight=scale_weight,
+    n_estimators=300,
+    max_depth=6,
+    learning_rate=0.05,
+    eval_metric="logloss"
+)
+
+model.fit(X_train, y_train)
+
+predictions = model.predict(X_test)
+
+#EVALUATION#
+print(classification_report(y_test, predictions))
